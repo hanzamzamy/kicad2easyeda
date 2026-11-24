@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kicad2easyeda"
+dynamic = ["version"]
+description = "Export KiCad projects (schematic + PCB) to EasyEDA Standard format"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Rayhan R. Zamzamy" }]
+keywords = ["kicad", "easyeda", "lceda", "jlcpcb", "pcb", "eda", "converter"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Manufacturing",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
+dependencies = []
+
+[project.optional-dependencies]
+test = ["pytest>=7"]
+
+[project.scripts]
+kicad2easyeda = "kicad2easyeda.__main__:main"
+
+[tool.setuptools]
+packages = ["kicad2easyeda"]
+
+[tool.setuptools.package-data]
+kicad2easyeda = ["newstroke.json"]
+
+[tool.setuptools.dynamic]
+version = { attr = "kicad2easyeda.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
