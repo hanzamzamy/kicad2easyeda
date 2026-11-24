@@ -7,7 +7,7 @@ name = "kicad2easyeda"
 dynamic = ["version"]
 description = "Export KiCad projects (schematic + PCB) to EasyEDA Standard format"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
 authors = [{ name = "Rayhan R. Zamzamy" }]

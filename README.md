@@ -3,7 +3,7 @@
 Export a KiCad project (schematic + PCB) to an **EasyEDA Standard** project.
 EasyEDA Pro (also the editor inside JLCONE) can import EasyEDA Standard files too.
 
-The tool reads the KiCad files directly. It has no dependencies (Python 3.9+ standard
+The tool reads the KiCad files directly. It has no dependencies (Python 3.10+ standard
 library only), does not need KiCad installed, and ignores S-expression tokens it does not
 know, so files from newer KiCad versions still load. It was developed against KiCad 10.
 
