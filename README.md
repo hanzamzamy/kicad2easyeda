@@ -10,9 +10,9 @@ know, so files from newer KiCad versions still load. It was developed against Ki
 ## Install
 
 ```
+pip install kicad2easyeda
+# or the latest code
 pip install git+https://github.com/hanzamzamy/kicad2easyeda
-# or, from a checkout
-pip install .
 ```
 
 `pipx install .` works too if you only want the command.
