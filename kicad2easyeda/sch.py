@@ -7,6 +7,7 @@ full KiCad net name (taken from the PCB pads when a PCB is available) so the
 connectivity and the net names match the exported PCB.
 """
 
+import collections
 import math
 import os
 import re
@@ -238,7 +239,7 @@ class SchematicExporter:
             data['points'].append(_xy(j.find('at')))
 
         for sym in s.findall('symbol'):
-            lib = self.lib(inst, sym.value('lib_id'))
+            lib = self.lib(inst, sym.value('lib_name') or sym.value('lib_id'))
             ref, unit, props = self.instance_ref(sym, inst)
             pos = _xy(sym.find('at'))
             t = self.sym_transform(sym)
@@ -264,9 +265,9 @@ class SchematicExporter:
                 elif item[1] == 'power_in' and item.flag('hide'):
                     self.uf.union(n, ('power', item.value('name', '')))
                     pin['implicit'] = True
-            if sym.value('on_board') == 'no' and not power:
-                self.warn.add('Symbol %s is excluded from the board in KiCad but is a normal '
-                              'part in EasyEDA' % ref)
+            if sym.value('on_board') == 'no' and not power and sym.value('in_bom') != 'no':
+                self.warn.add('Symbol %s is excluded from the board: exported without a '
+                              'package, which also leaves it out of the EasyEDA BOM' % ref)
 
         for kind, tag in (('local', 'label'), ('global', 'global_label'),
                           ('hier', 'hierarchical_label')):
@@ -382,7 +383,7 @@ class SchematicExporter:
                 out.append(self.netlabel(lbl, name))
 
         for sym in s.findall('symbol'):
-            lib = self.lib(inst, sym.value('lib_id'))
+            lib = self.lib(inst, sym.value('lib_name') or sym.value('lib_id'))
             if self.is_power(lib):
                 continue
             shape = self.symbol(sym, lib, inst)
@@ -449,7 +450,7 @@ class SchematicExporter:
 
     def netflag(self, lbl, name, inst):
         sym = lbl['sym']
-        lib = self.lib(inst, sym.value('lib_id'))
+        lib = self.lib(inst, sym.value('lib_name') or sym.value('lib_id'))
         value = lbl['text'].upper()
         ground = any(w in value for w in GROUND_WORDS) or \
             any(w in str(sym.value('lib_id')).upper() for w in GROUND_WORDS)
@@ -544,9 +545,36 @@ class SchematicExporter:
         names_hidden = pin_names_node is not None and pin_names_node.flag('hide')
         numbers_hidden = lib.find('pin_numbers') is not None and lib.find('pin_numbers').flag('hide')
 
-        for item in self.unit_items(lib, unit, body):
+        items = list(self.unit_items(lib, unit, body))
+        # a hidden NC pin repeating the number of a real pin (e.g. "NC 7" next to "B 7")
+        # adds nothing in KiCad, but in EasyEDA it could take over the pad's net mapping
+        real = {str(i.value('number', '')) for i in items
+                if i.tag == 'pin' and i[1] != 'no_connect'}
+        items = [i for i in items if not (i.tag == 'pin' and i[1] == 'no_connect' and i.flag('hide')
+                                          and str(i.value('number', '')) in real)]
+        # KiCad never connects no_connect pins, even when stacked on one point (common
+        # for hidden NC pins). EasyEDA joins every pin end point it finds, so stacked
+        # hidden NC pins get their (invisible) end pulled into the body, one step each.
+        ends = collections.Counter(_xy(i.find('at')) for i in items if i.tag == 'pin')
+        live = {_xy(i.find('at')) for i in items if i.tag == 'pin' and i[1] != 'no_connect'}
+        seen = collections.Counter()
+        renumber = self.duplicate_pin_numbers([i for i in items if i.tag == 'pin'])
+        for item in items:
             if item.tag == 'pin':
-                parts.append(self.pin(item, pos, t, name_offset, names_hidden, numbers_hidden))
+                if id(item) in renumber:
+                    new_number = renumber[id(item)]
+                    item = Node(list(item))
+                    i = item.index(item.find('number'))
+                    item[i] = Node(list(item[i]))
+                    item[i][1] = new_number
+                inset = 0.0
+                end = _xy(item.find('at'))
+                if item[1] == 'no_connect' and item.flag('hide') and ends[end] > 1 \
+                        and end not in live:
+                    seen[end] += 1
+                    inset = min(0.254, 0.9 * item.num('length', 2.54) / ends[end]) * seen[end]
+                parts.append(self.pin(item, pos, t, name_offset, names_hidden, numbers_hidden,
+                                      inset))
             elif item.tag == 'text' and item.flag('hide'):
                 continue
             else:
@@ -570,7 +598,10 @@ class SchematicExporter:
             parts.append(self.field_text(prop, kind, text, hidden, t))
 
         footprint = props.get('Footprint', '')
-        attrs = [('package', footprint.split(':')[-1] if footprint else ''),
+        package = footprint.split(':')[-1] if footprint else ''
+        if sym.value('on_board') == 'no':
+            package = 'NONE'    # EasyEDA does not convert parts without a package to the PCB
+        attrs = [('package', package),
                  ('nameAlias', 'Value'),
                  ('Contributor', 'kicad2easyeda'),
                  ('spicePre', re.sub(r'[\d?]+$', '', ref) or 'U'),
@@ -592,13 +623,37 @@ class SchematicExporter:
             self.warn.add('DNP markings are not shown in EasyEDA')
         return '#@$'.join([head] + [p for p in parts if p])
 
-    def pin(self, item, pos, t, name_offset, names_hidden, numbers_hidden):
+    @staticmethod
+    def duplicate_pin_numbers(pins):
+        """Some symbols reuse a pin number at two places, e.g. visible G/S/D pins 1-3
+        stacked on hidden pad pins 1-5. KiCad's PCB then takes the hidden pins; EasyEDA
+        would map the number to either. A visible duplicate stacked on a pin with another
+        number gets that number (same node, so connectivity is unchanged)."""
+        locs = collections.defaultdict(set)
+        for p in pins:
+            locs[str(p.value('number', ''))].add(_xy(p.find('at')))
+        out = {}
+        for p in pins:
+            n = str(p.value('number', ''))
+            if len(locs[n]) < 2 or p.flag('hide'):
+                continue
+            at = _xy(p.find('at'))
+            others = sorted(str(q.value('number', '')) for q in pins
+                            if _xy(q.find('at')) == at and str(q.value('number', '')) != n
+                            and len(locs[str(q.value('number', ''))]) == 1)
+            if others:
+                out[id(p)] = others[0]
+        return out
+
+    def pin(self, item, pos, t, name_offset, names_hidden, numbers_hidden, inset=0.0):
         etype = PIN_TYPES.get(item[1], '0')
         at = item.find('at')
         lx, ly = _xy(at)
         ang = int(round(_angle(at))) % 360
         length = item.num('length', 2.54)
         dl = {0: (1, 0), 90: (0, 1), 180: (-1, 0), 270: (0, -1)}[ang]   # lib, Y up
+        if inset:
+            lx, ly, length = lx + dl[0] * inset, ly + dl[1] * inset, length - inset
         end = self.apply(pos, t, lx, ly)
         body = self.apply(pos, t, lx + dl[0] * length, ly + dl[1] * length)
         ex, ey = self.E(end)

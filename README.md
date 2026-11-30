@@ -74,6 +74,11 @@ Options: `--no-sch`, `--no-pcb`, `--name NAME`, `-q`, `--version`.
   placed exactly as KiCad justifies it.
 - Labels, power symbols and global labels become EasyEDA net labels, net flags and net ports.
 - Multi-unit parts get EasyEDA's `U1.1` / `U1.2` designators.
+- Parts excluded from the board get no package, so EasyEDA keeps them off the PCB (this also
+  leaves them out of the EasyEDA BOM).
+- Pin-numbering quirks are resolved the way KiCad's PCB resolves them: stacked hidden NC pins
+  are kept apart, hidden NC pins that repeat a real pin's number are dropped, and a visible pin
+  that reuses a number elsewhere in the symbol takes the number of the pin it is stacked on.
 
 ## Net names
 
@@ -97,7 +102,6 @@ These are listed per project in the report.
 - No hierarchy: sheet symbols become drawn boxes. Buses are not converted.
 - Things EasyEDA Std cannot represent:
   - DNP markers
-  - "exclude from board" flags
   - knockout text in KiCad's stroke font (TrueType knockout text is exported)
   - per-pad "no paste" / "no mask"
   - blind / buried vias
