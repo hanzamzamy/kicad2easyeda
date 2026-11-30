@@ -120,6 +120,9 @@ These need KiCad (`kicad-cli`, and the `pcbnew` Python module for the PCB check)
 
 - `tools/roundtrip_pcb.py board.kicad_pcb PCB_x.json`: re-imports the export with KiCad's own
   EasyEDA importer and compares footprints, every pad, track, via, zone and net.
+- `tools/check_drc.py board.kicad_pcb [workdir]`: runs KiCad DRC on the original and on the
+  re-imported export (same rules) and compares violation counts per type. Expected noise from
+  the importer: larger courtyards, text re-imported as strokes, lost DRC exclusions.
 - `tools/check_sch.py root.kicad_sch SCH_x.json`: compares KiCad's netlist with the connectivity
   EasyEDA would derive from the exported schematic.
 - `tools/preview_sch.py SCH_x.json outdir`: SVG preview of the exported sheets.

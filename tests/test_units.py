@@ -71,3 +71,27 @@ def test_fracture_keeps_holes_open():
     ring = fracture(outer, holes)
     assert _inside((1, 1), ring) and _inside((5, 5), ring)
     assert not _inside((3, 3), ring) and not _inside((7, 7), ring)
+
+
+def _pcb(body):
+    from kicad2easyeda.pcb import PcbExporter
+    board = sexpr.parse('(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal)) %s)' % body)
+    return PcbExporter(board, NetNames(), set())
+
+
+def test_zone_holes_are_not_exported_as_zones():
+    # KiCad writes a zone's holes as extra (polygon) blocks after the outline
+    ex = _pcb('(zone (net "GND") (layer "F.Cu") (priority 1)'
+              ' (polygon (pts (xy 0 0) (xy 10 0) (xy 10 10) (xy 0 10)))'
+              ' (polygon (pts (xy 4 4) (xy 6 4) (xy 6 6) (xy 4 6))))')
+    ex.zones()
+    areas = [s for s in ex.shapes if s.startswith('COPPERAREA')]
+    assert len(areas) == 1
+    assert areas[0].split('~')[4].count('M ') == 1    # one contour, hole bridged in
+
+
+def test_zero_length_track_dropped():
+    ex = _pcb('(segment (start 1 1) (end 1.000004 1) (width 0.1) (layer "F.Cu") (net "A"))'
+              '(segment (start 1 1) (end 2 1) (width 0.1) (layer "F.Cu") (net "A"))')
+    ex.tracks()
+    assert len([s for s in ex.shapes if s.startswith('TRACK')]) == 1

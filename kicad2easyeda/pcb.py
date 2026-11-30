@@ -115,7 +115,7 @@ class PcbExporter:
         self.text_vars = self._text_vars()
         self.copper_count = 2
         self.inner_layers = []
-        for lyr in board.find('layers').children():
+        for lyr in (board.find('layers') or Node(['layers'])).children():
             m = re.match(r'In(\d+)\.Cu$', lyr[1])
             if m:
                 self.inner_layers.append(int(m.group(1)))
@@ -226,7 +226,10 @@ class PcbExporter:
     def track(self, pts, width, lid, net=''):
         if len(pts) < 2:
             return
-        self.shapes.append('TRACK~%s~%d~%s~%s~%s~0' % (num(width * MM), lid, net, self.P(pts),
+        if max(math.hypot(x - pts[0][0], y - pts[0][1]) for x, y in pts) < 0.001:
+            return    # sub-micron stub: zero length once rounded, flagged as dangling
+        p = self.P(pts)
+        self.shapes.append('TRACK~%s~%d~%s~%s~%s~0' % (num(width * MM), lid, net, p,
                                                        self.gid()))
 
     def arc(self, s, m, e, width, lid, net=''):
@@ -575,7 +578,11 @@ class PcbExporter:
                 layers = [z.value('layer')]
             layers = [ly for name in layers
                       for ly in (self._expand_layers(name))]
-            outlines = [pts_of(p.find('pts')) for p in z.findall('polygon')]
+            # KiCad: the first (polygon) is the outline, any further ones are its holes.
+            # EasyEDA areas hold a single contour, so the holes are bridged in.
+            polys = [pts_of(p.find('pts')) for p in z.findall('polygon')]
+            outlines = [fracture(polys[0], polys[1:]) if len(polys) > 1 else polys[0]] \
+                if polys else []
             if z.find('keepout') is not None:
                 ko = z.find('keepout')
                 if ko.value('copperpour') == 'not_allowed':
