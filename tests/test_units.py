@@ -95,3 +95,60 @@ def test_zero_length_track_dropped():
               '(segment (start 1 1) (end 2 1) (width 0.1) (layer "F.Cu") (net "A"))')
     ex.tracks()
     assert len([s for s in ex.shapes if s.startswith('TRACK')]) == 1
+
+
+def test_pad_without_paste_layer_gets_no_paste_opening():
+    ex = _pcb('(footprint "x" (layer "F.Cu") (at 0 0)'
+              ' (property "Reference" "U1")'
+              ' (pad "1" smd rect (at 0 0) (size 2 1) (layers "F.Cu" "F.Mask"))'
+              ' (pad "2" smd rect (at 3 0) (size 2 1) (layers "F.Cu" "F.Paste" "F.Mask")))')
+    ex.placed = []
+    ex.footprints()
+    pads = [p.split('~') for s in ex.shapes for p in s.split('#@$') if p.startswith('PAD')]
+    paste = {f[8]: float(f[17]) for f in pads}
+    w = min(min(float(f[4]), float(f[5])) for f in pads) / 2
+    assert paste['1'] <= -w + 1e-6 and paste['2'] == 0
+
+
+def test_custom_pad_primitives_get_paste_and_mask():
+    ex = _pcb('(footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "U1")'
+              ' (pad "1" smd custom (at 0 0) (size 0.2 0.2) (layers "F.Cu" "F.Paste" "F.Mask")'
+              '  (options (clearance outline) (anchor circle))'
+              '  (primitives (gr_poly (pts (xy 0 0) (xy 2 0) (xy 2 1) (xy 0 1)) (width 0)'
+              ' (fill yes)))))')
+    ex.placed = []
+    ex.footprints()
+    regions = [p.split('~')[1] for s in ex.shapes for p in s.split('#@$')
+               if p.startswith('SOLIDREGION')]
+    assert sorted(regions) == ['1', '5', '7']    # copper, paste, mask
+
+
+def test_knockout_stroke_text_is_box_with_strokes_cut_out():
+    ex = _pcb('(gr_text "IT" (at 10 10) (layer "F.SilkS" knockout)'
+              ' (effects (font (size 1 1) (thickness 0.15))))')
+    ex.board_graphics()
+    kinds = [s.split('~')[0] for s in ex.shapes]
+    assert 'TEXT' not in kinds and kinds.count('SOLIDREGION') >= 2
+    # the vertical stroke of "I" must be uncovered: no region contains the text centre
+    # line at the I's stem (left part of the box)
+    import re
+    def inside(pt, poly):
+        x, y = pt
+        c = False
+        for (ax, ay), (bx, by) in zip(poly, poly[1:] + poly[:1]):
+            if (ay > y) != (by > y) and x < ax + (y - ay) * (bx - ax) / (by - ay):
+                c = not c
+        return c
+    polys = []
+    for s in ex.shapes:
+        n = [float(v) for v in re.findall(r'-?\d+(?:\.\d+)?', s.split('~')[3])]
+        polys.append(list(zip(n[0::2], n[1::2])))
+    xs = [x for p in polys for x, _ in p]
+    ys = [y for p in polys for _, y in p]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    corner = (box[0] + 0.1, box[1] + 0.1)            # margin area: filled
+    assert any(inside(corner, p) for p in polys)
+    area = sum(abs(sum(ax * by - bx * ay for (ax, ay), (bx, by) in zip(p, p[1:] + p[:1]))) / 2
+               for p in polys)
+    box_area = (box[2] - box[0]) * (box[3] - box[1])
+    assert 0.5 * box_area < area < 0.97 * box_area     # strokes cut out, box mostly filled

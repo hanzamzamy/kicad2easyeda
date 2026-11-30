@@ -64,6 +64,10 @@ Options: `--no-sch`, `--no-pcb`, `--name NAME`, `-q`, `--version`.
   shapes from KiCad's cached outlines, exactly as KiCad draws them. They are not editable
   text in EasyEDA, because EasyEDA would redraw them in a substitute font, at a different
   size and position.
+- Knockout text in KiCad's stroke font: exported as filled silkscreen shapes (the box with
+  the strokes cut out, traced on a 0.02 mm row grid).
+- Custom pad shapes keep their paste and mask openings; pads without paste or mask in KiCad
+  get none in EasyEDA either.
 - QR-code barcodes: module-for-module identical to KiCad's.
 - Dimensions.
 
@@ -102,8 +106,6 @@ These are listed per project in the report.
 - No hierarchy: sheet symbols become drawn boxes. Buses are not converted.
 - Things EasyEDA Std cannot represent:
   - DNP markers
-  - knockout text in KiCad's stroke font (TrueType knockout text is exported)
-  - per-pad "no paste" / "no mask"
   - blind / buried vias
   - hatched zones
 - 3D models are not exported. EasyEDA uses its own model library.
@@ -127,6 +129,11 @@ These need KiCad (`kicad-cli`, and the `pcbnew` Python module for the PCB check)
 - `tools/check_drc.py board.kicad_pcb [workdir]`: runs KiCad DRC on the original and on the
   re-imported export (same rules) and compares violation counts per type. Expected noise from
   the importer: larger courtyards, text re-imported as strokes, lost DRC exclusions.
+- `tools/check_visual.py board.kicad_pcb [workdir]`: plots every layer of the original and of
+  the export and compares the pixels (diff image per layer). Copper goes through KiCad's
+  importer; paste, mask, silkscreen, fab and drawings are drawn from the EasyEDA file itself,
+  because the importer drops regions inside footprints. TrueType text in a font that is not
+  installed differs by nature: kicad-cli substitutes the font, the export keeps KiCad's outlines.
 - `tools/check_sch.py root.kicad_sch SCH_x.json`: compares KiCad's netlist with the connectivity
   EasyEDA would derive from the exported schematic.
 - `tools/preview_sch.py SCH_x.json outdir`: SVG preview of the exported sheets.

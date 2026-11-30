@@ -429,10 +429,13 @@ class PcbExporter:
                           'not editable text' % (clean_field(text), font_face))
             return
         else:
-            if knockout:
-                self.warn.add('Knockout stroke-font text exported as normal text')
             strokes, anchor = strokefont.render(text, (bx, by), (wd, h), thick, draw_angle,
                                                 mirror, halign, valign, italic)
+            if knockout:
+                if not hidden:
+                    self.knockout_strokes(strokes, (bx, by), draw_angle, thick,
+                                          max(thick / 2, h / 9.0), lid)
+                return
             segs = []
             for s in strokes:
                 if len(s) < 2:
@@ -464,6 +467,72 @@ class PcbExporter:
         for g in glyphs:              # counters (inside of "o", "a", ...) are filled again
             for hole in g[1:]:
                 self.region(hole, lid)
+
+    def knockout_strokes(self, strokes, pos, angle, thick, margin, lid):
+        """Knockout stroke-font text: the bounding box with the pen strokes cut out.
+        EasyEDA regions cannot hold overlapping holes, so the box is cut into rows; on
+        each row the strokes (capsules) cover exact x intervals, and the gaps between
+        them are chained from row to row into polygons."""
+        r = thick / 2
+        segs = []
+        for st in strokes:
+            pts = [rotate(x - pos[0], y - pos[1], -angle) for x, y in st]
+            segs += list(zip(pts, pts[1:])) if len(pts) > 1 else [(pts[0], pts[0])]
+        if not segs:
+            return
+        xs = [c for a, b in segs for c in (a[0], b[0])]
+        ys = [c for a, b in segs for c in (a[1], b[1])]
+        x1, x2 = min(xs) - r - margin, max(xs) + r + margin
+        y1, y2 = min(ys) - r - margin, max(ys) + r + margin
+        step = 0.02
+        rows = max(1, int(math.ceil((y2 - y1) / step)))
+        step = (y2 - y1) / rows
+        polys, active = [], []      # active: [left points, right points, (gl, gr)]
+
+        def close(a, y):
+            left, right, (gl, gr) = a
+            left.append((gl, y))
+            right.append((gr, y))
+            polys.append(left + right[::-1])
+
+        for i in range(rows):
+            y = y1 + (i + 0.5) * step
+            cover = sorted(iv for a, b in segs for iv in [_capsule_span(a, b, r, y)] if iv)
+            gaps, x = [], x1
+            for lo, hi in cover:
+                if lo > x + 1e-9:
+                    gaps.append((x, min(lo, x2)))
+                x = max(x, hi)
+            if x < x2 - 1e-9:
+                gaps.append((x, x2))
+            nxt = []
+            used = set()
+            for g in gaps:
+                hits = [k for k, a in enumerate(active) if a[2][0] < g[1] and g[0] < a[2][1]]
+                back = [h for h in hits if sum(1 for q in gaps
+                                               if active[h][2][0] < q[1] and q[0] < active[h][2][1]) == 1]
+                if len(hits) == 1 and back and hits[0] not in used:
+                    a = active[hits[0]]
+                    used.add(hits[0])
+                    a[0].append((g[0], y))
+                    a[1].append((g[1], y))
+                    a[2] = g
+                    nxt.append(a)
+                else:
+                    nxt.append([[(g[0], y - step / 2), (g[0], y)],
+                                [(g[1], y - step / 2), (g[1], y)], g])
+            for k, a in enumerate(active):
+                if k not in used:
+                    close(a, y - step / 2)
+            active = nxt
+        for a in active:
+            close(a, y2)
+        for poly in polys:
+            out = []
+            for px, py in poly:
+                rx, ry = rotate(px, py, angle)
+                out.append((pos[0] + rx, pos[1] + ry))
+            self.region(out, lid)
 
     def barcode(self, node, xf):
         """QR codes are generated and exported as filled regions (port of
@@ -759,12 +828,13 @@ class PcbExporter:
                                                        self.gid()))
             return
 
+        no_paste = no_mask = False
         if elayer in (1, 2):
+            # EasyEDA gives every outer pad paste and mask openings; a pad without them
+            # in KiCad gets a negative expansion that shrinks the opening to nothing
             side = 'F' if elayer == 1 else 'B'
-            if side + '.Paste' not in layers and not ptype.endswith('thru_hole'):
-                self.warn.add('SMD pads without paste opening keep a paste opening in EasyEDA')
-            if side + '.Mask' not in layers:
-                self.warn.add('SMD pads without mask opening keep a mask opening in EasyEDA')
+            no_paste = side + '.Paste' not in layers and not ptype.endswith('thru_hole')
+            no_mask = side + '.Mask' not in layers
 
         epoints = ''
         if shape == 'circle' or (shape == 'oval' and abs(w - h) < 1e-6):
@@ -790,6 +860,10 @@ class PcbExporter:
         if pad.find('solder_paste_margin_ratio') is not None or \
                 fp.find('solder_paste_margin_ratio') is not None:
             self.warn.add('Relative paste margins (ratio) are not exported')
+        if no_paste:
+            paste = -min(ew, eh) / 2
+        if no_mask:
+            mask = -min(ew, eh) / 2
 
         hole_r = hole_d / 2 * MM if hole_d else 0
         slot_len = slot_pts = ''
@@ -854,12 +928,19 @@ class PcbExporter:
         if elayer == 11:
             self.warn.add('Custom THT pad primitives exported on top copper only')
         pxf = Xform(cx, cy, angle)
+        side = 'F' if lid == 1 else 'B'
+        pad_layers = pad.find('layers').atoms() if pad.find('layers') is not None else []
+        # the primitives also need their paste / mask openings: EasyEDA only opens the
+        # anchor pad. (Expansions are not applied to the primitives.)
+        targets = [(side + '.Cu', net)] + [(side + x, '') for x in ('.Paste', '.Mask')
+                                           if side + x in pad_layers or '*' + x in pad_layers]
         for p in prims.children():
-            p = Node(list(p))
-            p.append(Node(['layer', 'F.Cu' if lid == 1 else 'B.Cu']))
-            if p.tag == 'gr_poly' and p.find('fill') is None:
-                p.append(Node(['fill', 'yes']))
-            self.graphic(p, pxf, net)
+            for lname, lnet in targets:
+                q = Node(list(p))
+                q.append(Node(['layer', lname]))
+                if q.tag == 'gr_poly' and q.find('fill') is None:
+                    q.append(Node(['fill', 'yes']))
+                self.graphic(q, pxf, lnet)
         self.warn.add('Custom pad shapes exported as anchor pad + copper primitives')
 
     # ---------------------------------------------------------------- document
@@ -960,6 +1041,35 @@ def _rect_outline(x1, y1, x2, y2, radius=0.0, chamfer=0.0, chamfer_corners=()):
 
 
 ARROW_ANGLE = 27.5
+
+
+def _capsule_span(a, b, r, y):
+    """x interval where the horizontal line at y crosses the capsule a-b of radius r."""
+    lo, hi = None, None
+
+    def take(u, v):
+        nonlocal lo, hi
+        lo = u if lo is None else min(lo, u)
+        hi = v if hi is None else max(hi, v)
+
+    for cx, cy in (a, b):
+        dy = y - cy
+        if abs(dy) < r:
+            dx = math.sqrt(r * r - dy * dy)
+            take(cx - dx, cx + dx)
+    ux, uy = b[0] - a[0], b[1] - a[1]
+    ln = math.hypot(ux, uy)
+    if ln > 1e-12:
+        nx, ny = -uy / ln * r, ux / ln * r
+        quad = [(a[0] + nx, a[1] + ny), (b[0] + nx, b[1] + ny),
+                (b[0] - nx, b[1] - ny), (a[0] - nx, a[1] - ny)]
+        xs = []
+        for (px, py), (qx, qy) in zip(quad, quad[1:] + quad[:1]):
+            if (py - y) * (qy - y) <= 0 and py != qy:
+                xs.append(px + (y - py) * (qx - px) / (qy - py))
+        if xs:
+            take(min(xs), max(xs))
+    return (lo, hi) if lo is not None else None
 
 
 def _unit(dx, dy):
